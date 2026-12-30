@@ -1,0 +1,21 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "chrome",
+      "request": "launch",
+      "name": "Run App in Chrome (localhost:8080)",
+      "url": "http://localhost:8080",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "Start Local Server"
+    },
+    {
+      "type": "msedge",
+      "request": "launch",
+      "name": "Run App in Edge (localhost:8080)",
+      "url": "http://localhost:8080",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "Start Local Server"
+    }
+  ]
+}

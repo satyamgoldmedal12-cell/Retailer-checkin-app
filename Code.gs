@@ -306,6 +306,12 @@ function getSavedRetailers(visitsValues) {
   );
 }
 
+function safeSheetText(value) {
+  const s = String(value || "").trim();
+  if (!s) return "";
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+
 function jsonResponse(obj) {
   return ContentService
     .createTextOutput(JSON.stringify(obj))
@@ -594,6 +600,13 @@ function doPost(e) {
       );
       const isBootstrapAdmin = !adminExists && userName.toLowerCase() === ADMIN_USERNAME;
 
+      if (!caller && !isBootstrapAdmin) {
+        return jsonResponse({
+          ok: false,
+          error: "UNAUTHORIZED",
+        });
+      }
+
       if (!isAdminUser(caller) && !isBootstrapAdmin) {
         return jsonResponse({
           ok: false,
@@ -628,7 +641,7 @@ function doPost(e) {
 
       usersSheet.appendRow([
         userId,
-        userName,
+        safeSheetText(userName),
         email,
         "'" + mobileRaw,
         passwordHash,
@@ -674,11 +687,35 @@ function doPost(e) {
       return jsonResponse({ ok: true });
     }
 
-    // ---- Check-In (Authenticated) ----
+    // ---- Check-In (Authenticated, Idempotent by Visit ID) ----
     if (action === "checkin") {
       const user = getSessionUser(data.token);
       if (!user) {
         return jsonResponse({ ok: false, error: "UNAUTHORIZED" });
+      }
+
+      const visitId = String(data.id || "").trim();
+      const sheet = getVisitsSheet();
+      const existingLastRow = sheet.getLastRow();
+
+      // Prevent duplicate check-in rows when offline queue replays
+      if (visitId && existingLastRow > 1) {
+        const existingRows = sheet.getRange(2, 1, existingLastRow - 1, VISITS_HEADERS.length).getValues();
+        for (let i = existingRows.length - 1; i >= 0; i--) {
+          if (String(existingRows[i][0]) === visitId) {
+            return jsonResponse({
+              ok: true,
+              action: "checkin_exists",
+              id: visitId,
+              address: {
+                areaName: String(existingRows[i][21] || ""),
+                cityName: String(existingRows[i][22] || ""),
+                pincode: String(existingRows[i][23] || "").replace(/^'/, ""),
+                fullAddress: String(existingRows[i][24] || ""),
+              },
+            });
+          }
+        }
       }
 
       const geo = reverseGeocodeBackend(data.checkInLat, data.checkInLng);
@@ -687,11 +724,10 @@ function doPost(e) {
       const pincode = String(data.pincode || (geo ? geo.pincode : "") || "").replace(/^'/, "").trim();
       const fullAddress = String((geo ? geo.fullAddress : "") || data.fullAddress || "").trim();
 
-      const sheet = getVisitsSheet();
       sheet.appendRow([
-        data.id || "",
+        visitId,
         data.checkInDate || "",
-        data.retailerName || "",
+        safeSheetText(data.retailerName),
         "'" + String(data.phoneNumber || ""),
         "CHECKED_IN",
         data.checkInDisplay || "",
@@ -707,13 +743,13 @@ function doPost(e) {
         "",
         "",
         user.userId,
-        user.userName,
+        safeSheetText(user.userName),
         user.email,
         "'" + user.mobileNumber,
-        areaName,
-        cityName,
+        safeSheetText(areaName),
+        safeSheetText(cityName),
         pincode ? "'" + pincode : "",
-        fullAddress,
+        safeSheetText(fullAddress),
       ]);
 
       upsertRetailer(
@@ -786,7 +822,7 @@ function doPost(e) {
       sheet.appendRow([
         targetId,
         data.checkInDate || (data.checkInIso ? String(data.checkInIso).slice(0, 10) : ""),
-        data.retailerName || "",
+        safeSheetText(data.retailerName),
         "'" + String(data.phoneNumber || ""),
         "CHECKED_OUT",
         data.checkInDisplay || "",
@@ -802,13 +838,13 @@ function doPost(e) {
         data.checkOutMapLink || "",
         data.durationMinutes ?? "",
         user.userId,
-        user.userName,
+        safeSheetText(user.userName),
         user.email,
         "'" + user.mobileNumber,
-        fbArea,
-        fbCity,
+        safeSheetText(fbArea),
+        safeSheetText(fbCity),
         fbPincode ? "'" + fbPincode : "",
-        fbFullAddress,
+        safeSheetText(fbFullAddress),
       ]);
 
       upsertRetailer(

@@ -41,6 +41,7 @@ const state = {
   syncStatus: "demo", // "demo" | "connected" | "error"
   isSubmitting: false,
   isSyncing: false,
+  checkingOutIds: new Set(),
 };
 
 // DOM References
@@ -225,6 +226,8 @@ function loadLocalState() {
     state.retailers = [];
   }
 
+  state.currentUser = null;
+  state.sessionToken = "";
   try {
     const rawSession = localStorage.getItem(STORAGE_KEYS.session);
     if (rawSession) {
@@ -297,8 +300,17 @@ function bindEvents() {
   el.checkinForm.addEventListener("submit", handleCheckInSubmit);
   el.retailerSelect.addEventListener("change", handleSelectExistingRetailer);
   el.clearRetailerBtn.addEventListener("click", () => clearSelectedRetailer(true));
+  el.retailerName.addEventListener("input", handleManualRetailerEdit);
+  el.phoneNumber.addEventListener("input", handleManualRetailerEdit);
   el.refreshGpsBtn.addEventListener("click", () => {
     captureLocation({ silent: false, overwriteAddress: true }).catch(() => {});
+  });
+
+  // Close open modals with Escape key
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!el.registerModal.classList.contains("hidden")) closeRegisterModal();
+    if (!el.settingsModal.classList.contains("hidden")) closeSettings();
   });
 
   // Visit list tabs & search
@@ -970,6 +982,14 @@ function clearSelectedRetailer(resetInputs = false) {
   }
 }
 
+function handleManualRetailerEdit() {
+  if (!state.selectedRetailerKey) return;
+  const currentKey = makeRetailerKey(el.retailerName.value, el.phoneNumber.value);
+  if (currentKey !== state.selectedRetailerKey) {
+    clearSelectedRetailer(false);
+  }
+}
+
 function generateId() {
   const rand = Math.random().toString(36).slice(2, 7).toUpperCase();
   return `CHK-${Date.now()}-${rand}`;
@@ -1022,8 +1042,9 @@ async function handleCheckInSubmit(e) {
   let cityName = el.cityName.value.trim();
   let pincode = el.pincode.value.trim();
 
-  // If user didn't fill Area/City/Pincode, auto-fetch from GPS coordinates
-  if (!areaName || !cityName || !pincode) {
+  // In Demo Mode (no backend), auto-fetch Area/City/Pincode from Nominatim if empty.
+  // When connected to Google Sheet, backend Maps.newGeocoder() resolves the authoritative address immediately.
+  if (!state.scriptUrl && (!areaName || !cityName || !pincode)) {
     el.checkInBtnText.textContent = "Fetching Area & City...";
     const addr = await reverseGeocode(location.lat, location.lng);
     if (addr) {
@@ -1066,6 +1087,7 @@ async function handleCheckInSubmit(e) {
     syncState: state.scriptUrl ? "pending" : "demo",
   };
 
+  const previousRetailers = state.retailers.slice();
   state.visits.unshift(visit);
   upsertLocalRetailer(visit);
   saveLocalState();
@@ -1093,9 +1115,15 @@ async function handleCheckInSubmit(e) {
       showToast(`Checked in: ${retailerName} (saved to Google Sheet)`, "success");
     } catch (err) {
       if (err.message === "UNAUTHORIZED") {
+        // Roll back optimistic check-in & keep form values so user can re-login and retry
         state.visits = state.visits.filter((v) => v.id !== visit.id);
+        state.retailers = previousRetailers;
         saveLocalState();
+        state.isSubmitting = false;
+        el.checkInBtn.disabled = false;
+        el.checkInBtnText.textContent = "Check In Now";
         handleUnauthorizedSession();
+        return;
       } else {
         console.error("Check-in sync failed:", err);
         state.queue.push(payload);
@@ -1121,12 +1149,13 @@ async function handleCheckInSubmit(e) {
 }
 
 async function handleCheckOut(visitId, buttonEl) {
-  if (!state.currentUser) return;
+  if (!state.currentUser || state.checkingOutIds.has(visitId)) return;
   const visit = state.visits.find(
     (v) => v.id === visitId && v.userId === state.currentUser.userId
   );
   if (!visit || visit.status === "CHECKED_OUT") return;
 
+  state.checkingOutIds.add(visitId);
   const originalText = buttonEl.textContent;
   buttonEl.disabled = true;
   buttonEl.textContent = "Getting GPS...";
@@ -1185,6 +1214,10 @@ async function handleCheckOut(visitId, buttonEl) {
 
     try {
       await postToSheet(payload);
+      // Remove any stale queued checkin for this visit so replay doesn't create a duplicate row
+      state.queue = state.queue.filter(
+        (q) => !(q.id === visit.id && q.action === "checkin")
+      );
       visit.syncState = "synced";
       state.syncStatus = "connected";
       showToast(`Checked out: ${visit.retailerName} (Google Sheet updated)`, "success");
@@ -1199,6 +1232,7 @@ async function handleCheckOut(visitId, buttonEl) {
         visit.checkOutMapLink = "";
         visit.durationMinutes = "";
         visit.syncState = "synced";
+        state.checkingOutIds.delete(visitId);
         saveLocalState();
         handleUnauthorizedSession();
         return;
@@ -1215,8 +1249,11 @@ async function handleCheckOut(visitId, buttonEl) {
     showToast(`Checked out: ${visit.retailerName} (Demo Mode)`, "success");
   }
 
-  buttonEl.disabled = false;
-  buttonEl.textContent = originalText;
+  state.checkingOutIds.delete(visitId);
+  if (buttonEl && buttonEl.isConnected) {
+    buttonEl.disabled = false;
+    buttonEl.textContent = originalText;
+  }
   updateConnectionUI();
   render();
 }
@@ -1303,9 +1340,18 @@ async function syncAll({ silent = false } = {}) {
           continue;
         }
         try {
-          await postToSheet({ ...item, token: state.sessionToken });
+          const res = await postToSheet({ ...item, token: state.sessionToken });
           const v = state.visits.find((x) => x.id === item.id);
-          if (v) v.syncState = "synced";
+          if (v) {
+            if (res && res.address) {
+              v.areaName = res.address.areaName || v.areaName;
+              v.cityName = res.address.cityName || v.cityName;
+              v.pincode = res.address.pincode || v.pincode;
+              v.fullAddress = res.address.fullAddress || v.fullAddress;
+              upsertLocalRetailer(v);
+            }
+            v.syncState = "synced";
+          }
         } catch (err) {
           if (err.message === "UNAUTHORIZED") {
             throw err;
@@ -1477,7 +1523,7 @@ async function handleTestConnection() {
 
   try {
     const data = await pingSheet(url);
-    if (!data.authEnabled) {
+    if (!data.authEnabled || !data.retailersEnabled) {
       showToast("Old Code.gs detected! Deploy latest Code.gs as a New version.", "warning");
       return;
     }
@@ -1501,8 +1547,17 @@ function handleClearLocalData() {
   state.queue = [];
   state.demoUsers = [];
   state.selectedRetailerKey = "";
+  state.checkingOutIds.clear();
   clearSession();
   saveLocalState();
+  el.checkinForm.reset();
+  clearSelectedRetailer(false);
+  el.activeList.innerHTML = "";
+  el.historyList.innerHTML = "";
+  el.activeTableWrap.classList.add("hidden");
+  el.historyTableWrap.classList.add("hidden");
+  el.activeEmpty.classList.remove("hidden");
+  el.historyEmpty.classList.remove("hidden");
   closeSettings();
   updateAuthView();
   updateConnectionUI();
@@ -1646,8 +1701,8 @@ function renderActiveRow(v, index) {
       <td class="tbl-time"><span class="live-timer" data-checkin-iso="${escapeHtml(v.checkInIso)}">${formatElapsed(v.checkInIso)}</span></td>
       <td>${renderSyncPill(v.syncState)}</td>
       <td class="col-action">
-        <button type="button" class="btn btn-checkout btn-sm" data-checkout-id="${escapeHtml(v.id)}">
-          Check Out
+        <button type="button" class="btn btn-checkout btn-sm" data-checkout-id="${escapeHtml(v.id)}" ${state.checkingOutIds.has(v.id) ? "disabled" : ""}>
+          ${state.checkingOutIds.has(v.id) ? "Checking Out..." : "Check Out"}
         </button>
       </td>
     </tr>
