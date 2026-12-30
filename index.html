@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Retailer Check-In / Check-Out Tracker</title>
+  <meta name="description" content="Track retailer visits with user login, GPS geolocation, live active check-in list, and automatic Google Sheets sync." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+            <circle cx="12" cy="10" r="3"></circle>
+          </svg>
+        </div>
+        <div>
+          <h1>Retailer Visit Tracker</h1>
+          <p class="subtitle">Check-In • Geo Location • Google Sheet Sync</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button type="button" id="openRegisterModalBtn" class="btn btn-primary btn-sm hidden" title="Register New User">
+          + Register User
+        </button>
+
+        <div id="userChip" class="user-chip hidden">
+          <span class="user-avatar" id="userAvatar">U</span>
+          <span class="user-chip-name" id="userChipName">User</span>
+          <button type="button" id="logoutBtn" class="logout-btn" title="Logout">Logout</button>
+        </div>
+
+        <button id="syncBtn" class="icon-btn hidden" title="Refresh from Google Sheet" aria-label="Refresh from Google Sheet">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M23 4v6h-6"></path>
+            <path d="M1 20v-6h6"></path>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+          </svg>
+        </button>
+
+        <button id="settingsBtn" class="settings-btn" title="Google Sheet Settings">
+          <span id="connectionDot" class="status-dot dot-demo"></span>
+          <span id="connectionLabel">Demo Mode</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Demo / Offline Banner -->
+    <div id="modeBanner" class="banner banner-info hidden">
+      <span id="modeBannerText"></span>
+      <button id="modeBannerAction" class="banner-link"></button>
+    </div>
+
+    <!-- ==================== AUTH SECTION (Login Only; Register is Admin-Only) ==================== -->
+    <section id="authSection" class="auth-wrapper" aria-label="Authentication">
+      <div class="auth-card card">
+        <div class="auth-intro">
+          <h2 id="authTitle">Welcome Back</h2>
+          <p id="authSubtitle">Login with your email or mobile number to track your retailer check-ins.</p>
+        </div>
+
+        <div id="authErrorBox" class="auth-error hidden" role="alert"></div>
+
+        <!-- Login Form -->
+        <form id="loginForm" novalidate>
+          <div class="field">
+            <label for="loginIdentifier">Email or Mobile Number <span class="req">*</span></label>
+            <input
+              type="text"
+              id="loginIdentifier"
+              placeholder="e.g., name@email.com or 9876543210"
+              autocomplete="username"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="loginPassword">Password <span class="req">*</span></label>
+            <div class="password-wrap">
+              <input
+                type="password"
+                id="loginPassword"
+                placeholder="Enter your password"
+                autocomplete="current-password"
+                required
+              />
+              <button type="button" class="toggle-pass-btn" data-toggle-password="loginPassword" aria-label="Show password">
+                Show
+              </button>
+            </div>
+          </div>
+
+          <button type="submit" id="loginSubmitBtn" class="btn btn-primary btn-lg btn-block">
+            Login
+          </button>
+
+          <p class="auth-switch-hint">
+            New user accounts are created by the administrator.
+          </p>
+        </form>
+      </div>
+    </section>
+
+    <!-- ==================== DASHBOARD SECTION (Logged In) ==================== -->
+    <div id="dashboardSection" class="hidden">
+      <!-- Logged-in User Welcome Bar -->
+      <section class="user-summary-bar" aria-label="Logged in user info">
+        <div>
+          <strong id="welcomeUserHeading">Hello, User</strong>
+          <span class="user-meta-text" id="welcomeUserMeta"></span>
+        </div>
+        <div class="total-badge-wrap">
+          <span>Your Total Check-Ins:</span>
+          <strong id="heroTotalCheckIns">0</strong>
+        </div>
+      </section>
+
+      <!-- Stats Row -->
+      <section class="stats-grid" aria-label="My Visit Summary">
+        <div class="stat-card">
+          <span class="stat-label">My Total Check-Ins</span>
+          <strong id="totalCheckInsCount" class="stat-value text-indigo">0</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Active Visits</span>
+          <strong id="activeCount" class="stat-value text-primary">0</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Checked Out Today</span>
+          <strong id="completedTodayCount" class="stat-value text-success">0</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Pending Sync</span>
+          <strong id="pendingSyncCount" class="stat-value text-warning">0</strong>
+        </div>
+      </section>
+
+      <main class="main-grid">
+        <!-- Check-In Form Card -->
+        <section class="card form-card" aria-labelledby="checkinHeading">
+          <div class="card-header">
+            <h2 id="checkinHeading">New Check-In</h2>
+            <span class="chip chip-primary">GPS Enabled</span>
+          </div>
+
+          <form id="checkinForm" novalidate>
+            <!-- Existing Retailer Selector -->
+            <div class="field retailer-picker-field">
+              <div class="label-row">
+                <label for="retailerSelect">Select Existing Retailer <small class="label-hint" id="savedRetailersCount"></small></label>
+                <button type="button" id="clearRetailerBtn" class="link-btn link-btn-sm hidden">+ New Retailer</button>
+              </div>
+              <select id="retailerSelect" aria-label="Select existing retailer">
+                <option value="">-- Select saved retailer (or type below) --</option>
+              </select>
+              <div id="selectedRetailerBadge" class="selected-retailer-chip hidden"></div>
+            </div>
+
+            <div class="field">
+              <label for="retailerName">Retailer Name <span class="req">*</span></label>
+              <input
+                type="text"
+                id="retailerName"
+                name="retailerName"
+                placeholder="e.g., Sharma General Store"
+                autocomplete="organization"
+                required
+              />
+            </div>
+
+            <div class="field">
+              <label for="phoneNumber">Phone Number <span class="req">*</span></label>
+              <input
+                type="tel"
+                id="phoneNumber"
+                name="phoneNumber"
+                placeholder="e.g., 9876543210"
+                inputmode="numeric"
+                maxlength="15"
+                autocomplete="tel"
+                required
+              />
+            </div>
+
+            <div class="field">
+              <label for="areaName">Area Name <small class="label-hint">(Auto-filled from GPS)</small></label>
+              <input
+                type="text"
+                id="areaName"
+                name="areaName"
+                placeholder="e.g., Andheri West / MG Road"
+              />
+            </div>
+
+            <div class="field-row-2">
+              <div class="field">
+                <label for="cityName">City Name</label>
+                <input
+                  type="text"
+                  id="cityName"
+                  name="cityName"
+                  placeholder="e.g., Mumbai"
+                />
+              </div>
+              <div class="field">
+                <label for="pincode">Pincode</label>
+                <input
+                  type="text"
+                  id="pincode"
+                  name="pincode"
+                  placeholder="e.g., 400053"
+                  inputmode="numeric"
+                  maxlength="10"
+                />
+              </div>
+            </div>
+
+            <!-- Location Status Box -->
+            <div class="location-box" id="locationBox">
+              <div class="location-info">
+                <div class="location-title">
+                  <span class="loc-indicator" id="locIndicator"></span>
+                  <span id="locStatusText">GPS location ready to capture on Check-In</span>
+                </div>
+                <p class="location-coords" id="locCoordsText">Tap "Refresh GPS" to preview your current location.</p>
+              </div>
+              <button type="button" id="refreshGpsBtn" class="btn btn-secondary btn-sm">
+                Refresh GPS
+              </button>
+            </div>
+
+            <button type="submit" id="checkInBtn" class="btn btn-primary btn-lg btn-block">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="btn-icon">
+                <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                <circle cx="12" cy="10" r="3"></circle>
+              </svg>
+              <span id="checkInBtnText">Check In Now</span>
+            </button>
+          </form>
+        </section>
+
+        <!-- Active & History Visits Card -->
+        <section class="card list-card" aria-label="My Retailer Visits">
+          <div class="tabs" role="tablist">
+            <button
+              type="button"
+              class="tab-btn active"
+              role="tab"
+              id="tabActive"
+              aria-selected="true"
+              aria-controls="panelActive"
+            >
+              My Active Check-Ins
+              <span class="tab-badge" id="tabActiveBadge">0</span>
+            </button>
+            <button
+              type="button"
+              class="tab-btn"
+              role="tab"
+              id="tabHistory"
+              aria-selected="false"
+              aria-controls="panelHistory"
+            >
+              My Completed
+              <span class="tab-badge tab-badge-muted" id="tabHistoryBadge">0</span>
+            </button>
+          </div>
+
+          <div class="search-row">
+            <input
+              type="search"
+              id="searchInput"
+              placeholder="Search by retailer, phone, area, city or pincode..."
+              aria-label="Search visits"
+            />
+          </div>
+
+          <!-- Active Table Panel -->
+          <div id="panelActive" class="tab-panel" role="tabpanel" aria-labelledby="tabActive">
+            <div id="activeTableWrap" class="table-scroll hidden">
+              <table class="visit-table" aria-label="My Active Check-Ins Table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Retailer &amp; Phone</th>
+                    <th>Address</th>
+                    <th>Check-In Time</th>
+                    <th>Elapsed</th>
+                    <th>Status</th>
+                    <th class="col-action">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="activeList"></tbody>
+              </table>
+            </div>
+            <div id="activeEmpty" class="empty-state">
+              <div class="empty-icon" aria-hidden="true">📍</div>
+              <h3>No Active Check-Ins</h3>
+              <p>When you check in at a retailer, it stays in this table until you tap <strong>Check Out</strong>.</p>
+            </div>
+          </div>
+
+          <!-- History Table Panel -->
+          <div id="panelHistory" class="tab-panel hidden" role="tabpanel" aria-labelledby="tabHistory">
+            <div id="historyTableWrap" class="table-scroll hidden">
+              <table class="visit-table" aria-label="My Completed Visits Table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Retailer &amp; Phone</th>
+                    <th>Address</th>
+                    <th>Check-In Time</th>
+                    <th>Check-Out Time</th>
+                    <th>Duration</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="historyList"></tbody>
+              </table>
+            </div>
+            <div id="historyEmpty" class="empty-state">
+              <div class="empty-icon" aria-hidden="true">✅</div>
+              <h3>No Completed Visits Yet</h3>
+              <p>Your checked-out retailers with check-in and check-out times appear here.</p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Admin-Only Register User Modal (Visible only for satyam333) -->
+  <div id="registerModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="registerModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="registerModalTitle">Register New User</h2>
+        <button type="button" id="closeRegisterModalBtn" class="icon-btn" aria-label="Close registration modal">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-help">
+          Only <strong>satyam333</strong> can create new user accounts. You will stay logged in after adding a user.
+        </p>
+
+        <div id="registerErrorBox" class="auth-error hidden" role="alert"></div>
+        <div id="registerSuccessBox" class="auth-success hidden" role="status"></div>
+
+        <form id="registerForm" novalidate>
+          <div class="field">
+            <label for="regName">User Name <span class="req">*</span></label>
+            <input
+              type="text"
+              id="regName"
+              placeholder="e.g., Rahul Sharma"
+              autocomplete="off"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="regEmail">Email <span class="req">*</span></label>
+            <input
+              type="email"
+              id="regEmail"
+              placeholder="e.g., rahul@example.com"
+              autocomplete="off"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="regMobile">Mobile Number <span class="req">*</span></label>
+            <input
+              type="tel"
+              id="regMobile"
+              placeholder="e.g., 9876543210"
+              inputmode="numeric"
+              maxlength="15"
+              autocomplete="off"
+              required
+            />
+          </div>
+
+          <div class="field">
+            <label for="regPassword">Password <span class="req">*</span></label>
+            <div class="password-wrap">
+              <input
+                type="password"
+                id="regPassword"
+                placeholder="Minimum 6 characters"
+                autocomplete="new-password"
+                required
+              />
+              <button type="button" class="toggle-pass-btn" data-toggle-password="regPassword" aria-label="Show password">
+                Show
+              </button>
+            </div>
+          </div>
+
+          <div class="modal-actions-row">
+            <button type="button" id="cancelRegisterModalBtn" class="btn btn-secondary">Close</button>
+            <button type="submit" id="registerSubmitBtn" class="btn btn-primary">Create User</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="settingsModalTitle">Google Sheet Connection</h2>
+        <button id="closeSettingsBtn" class="icon-btn" aria-label="Close settings">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-help">
+          Paste your deployed <strong>Google Apps Script Web App URL</strong> below so user accounts, logins, and every Check-In / Check-Out are stored securely in your Google Sheet.
+        </p>
+
+        <div class="field">
+          <label for="scriptUrlInput">Google Apps Script Web App URL</label>
+          <input
+            type="url"
+            id="scriptUrlInput"
+            placeholder="https://script.google.com/macros/s/.../exec"
+          />
+          <small class="field-hint" id="scriptUrlModeHint">Leave empty to use Demo Mode (local browser storage only).</small>
+        </div>
+
+        <div class="modal-permanent-box">
+          <strong>Make permanent for all tabs &amp; devices:</strong>
+          <p>Paste your URL in <code>config.js</code> once, or use the quick copy buttons below:</p>
+          <div class="copy-actions-row">
+            <button type="button" id="copyConfigBtn" class="btn btn-secondary btn-sm">Copy config.js</button>
+            <button type="button" id="copyShareLinkBtn" class="btn btn-secondary btn-sm">Copy Auto-Connect Link</button>
+          </div>
+        </div>
+
+        <div class="modal-note">
+          <strong>Quick Setup:</strong>
+          <ol>
+            <li>Open your Google Sheet → <strong>Extensions → Apps Script</strong>.</li>
+            <li>Paste the updated code from <code>Code.gs</code> and click <strong>Save</strong>.</li>
+            <li>Click <strong>Deploy → New deployment → Web app</strong> (or edit deployment → <em>New version</em>).</li>
+            <li>Set <em>Execute as</em>: <strong>Me</strong> and <em>Who has access</em>: <strong>Anyone</strong>.</li>
+            <li>Copy the Web App URL and paste it above.</li>
+          </ol>
+        </div>
+
+        <div class="modal-actions-row">
+          <button type="button" id="testConnectionBtn" class="btn btn-secondary">Test Connection</button>
+          <button type="button" id="saveSettingsBtn" class="btn btn-primary">Save Settings</button>
+        </div>
+
+        <hr class="divider" />
+
+        <div class="danger-row">
+          <span>Clear local cached demo/history data?</span>
+          <button type="button" id="clearLocalBtn" class="btn btn-danger-outline btn-sm">Clear Data</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
